@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Трансляция экрана</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      background: #0b0d10; color: #e7ebf0;
+      font: 14px/1.5 -apple-system, system-ui, sans-serif;
+      display: flex; flex-direction: column; align-items: center;
+    }
+    header {
+      width: 100%; padding: 10px 16px; display: flex; gap: 10px; align-items: center;
+      border-bottom: 1px solid #1c2128; background: #0e1116;
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #f44; box-shadow: 0 0 8px #f44; }
+    .dot.live { background: #3fb950; box-shadow: 0 0 8px #3fb950; }
+    h1 { font-size: 14px; font-weight: 600; margin: 0; }
+    #status { margin-left: auto; color: #8b949e; font-size: 12px; }
+    main { flex: 1; width: 100%; display: flex; align-items: center; justify-content: center; padding: 12px; }
+    video { width: 100%; max-width: 1280px; max-height: 100%; background: #000; border-radius: 10px; }
+    .hint { color: #8b949e; font-size: 12px; padding: 0 16px 14px; text-align: center; }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="dot" id="dot"></span>
+    <h1>Трансляция экрана</h1>
+    <span id="status">подключение…</span>
+  </header>
+  <main>
+    <video id="video" controls autoplay playsinline muted></video>
+  </main>
+  <p class="hint">Звука нет? Нажми на динамик в плеере — браузеры запускают видео без звука. Тормозит — обнови страницу.</p>
+
+  <script>
+    const SRC = 'stream.m3u8';
+    const video = document.getElementById('video');
+    const statusEl = document.getElementById('status');
+    const dot = document.getElementById('dot');
+
+    function setStatus(text, live) {
+      statusEl.textContent = text;
+      dot.classList.toggle('live', !!live);
+    }
+
+    function startNative() {
+      // Safari / iOS — нативная поддержка HLS.
+      video.src = SRC;
+      video.addEventListener('playing', () => setStatus('в эфире', true));
+      video.addEventListener('waiting', () => setStatus('буферизация…'));
+      video.addEventListener('error', () => retry());
+    }
+
+    function startHlsJs() {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+      s.onload = () => {
+        const hls = new Hls({ liveSyncDurationCount: 2, lowLatencyMode: true, maxBufferLength: 6 });
+        hls.loadSource(SRC);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => { video.play().catch(() => {}); setStatus('в эфире', true); });
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (data.fatal) { setStatus('переподключение…'); hls.destroy(); setTimeout(startHlsJs, 1500); }
+        });
+      };
+      s.onerror = () => setStatus('нет hls.js (нужен интернет для CDN)');
+      document.head.appendChild(s);
+    }
+
+    let retryTimer = null;
+    function retry() {
+      setStatus('ожидание сигнала…');
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => { video.src = SRC; video.load(); video.play().catch(() => {}); }, 2000);
+    }
+
+    if (video.canPlayType('application/vnd.apple.mpegurl')) startNative();
+    else startHlsJs();
+  </script>
+</body>
+</html>

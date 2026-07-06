@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Обёртка: запускает tgstream.py через изолированный venv с telethon.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY="$DIR/.venv/bin/python"
+[[ -x "$PY" ]] || { echo "Нет venv. Создай: python3 -m venv .venv && .venv/bin/pip install telethon" >&2; exit 1; }
+exec "$PY" "$DIR/tgstream.py" "$@"

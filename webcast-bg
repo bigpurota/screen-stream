@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+#
+# webcast-bg — фоновый стрим экрана на mediamtx (БЕЗ браузера и вкладки).
+# ffmpeg захватывает экран в фоне и пушит на VPS, зритель смотрит по WebRTC (<2с).
+#
+#   ./webcast-bg start    — запустить эфир (демон)
+#   ./webcast-bg stop     — остановить
+#   ./webcast-bg status   — состояние + ссылка зрителю
+#
+set -euo pipefail
+
+# Настройки сервера живут в ~/.config/webcast-bg/config (не в репозитории):
+#   SERVER=1.2.3.4                  # IP VPS с mediamtx
+#   HOST=1-2-3-4.sslip.io           # хост для ссылки зрителю
+#   STREAM=scr-<случайная строка>   # секретный неугадываемый путь
+#   PUB_PASS=<пароль публикации>
+# Env-переменные имеют приоритет над конфигом.
+CONF="$HOME/.config/webcast-bg/config"
+if [[ -f "$CONF" ]]; then
+  set -a; source "$CONF"; set +a
+fi
+SERVER="${SERVER:-}"
+HOST="${HOST:-$SERVER}"
+STREAM="${STREAM:-}"
+PUB_PASS="${PUB_PASS:-}"
+if [[ -z "$SERVER" || -z "$STREAM" || -z "$PUB_PASS" ]]; then
+  echo "Не настроен сервер. Создай $CONF с SERVER/HOST/STREAM/PUB_PASS"
+  echo "(как поднять сервер — deploy/README.md)"; exit 1
+fi
+RTMP="rtmp://$SERVER:1935/$STREAM?user=pub&pass=$PUB_PASS"
+VIEW="https://$HOST:8443/$STREAM"
+
+# параметры захвата (как в stream.sh; меняются через env)
+SCREEN_INDEX="${SCREEN_INDEX:-3}"
+AUDIO_INDEX="${AUDIO_INDEX:-none}"
+FPS="${FPS:-30}"
+SCALE="${SCALE:-1280}"           # ширина в px; native/0 — без масштаба
+VBITRATE="${VBITRATE:-3000k}"
+PRESET="${PRESET:-veryfast}"
+CURSOR="${CURSOR:-1}"
+
+DIR="$HOME/.config/webcast-bg"
+PIDFILE="$DIR/pid"
+LOG="$DIR/log"
+mkdir -p "$DIR"
+
+C_GRN=$'\033[32m'; C_RED=$'\033[31m'; C_YEL=$'\033[33m'; C_DIM=$'\033[2m'; C_0=$'\033[0m'
+
+running() { [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; }
+
+start() {
+  command -v ffmpeg >/dev/null || { echo "нет ffmpeg: brew install ffmpeg"; exit 1; }
+  running && { echo "уже запущено (pid $(cat "$PIDFILE"))"; exit 0; }
+
+  if [[ "$SCALE" == "native" || "$SCALE" == "0" ]]; then
+    vf="fps=$FPS,format=yuv420p"
+  else
+    vf="fps=$FPS,scale=$SCALE:-2,format=yuv420p"
+  fi
+  if [[ "$AUDIO_INDEX" == "none" ]]; then
+    in=( -i "${SCREEN_INDEX}:none" -f lavfi -i "anullsrc=channel_layout=stereo:sample_rate=44100" )
+    amap=( -map 0:v -map 1:a )
+  else
+    in=( -i "${SCREEN_INDEX}:${AUDIO_INDEX}" ); amap=( -map 0:v -map 0:a )
+  fi
+
+  nohup ffmpeg -hide_banner -loglevel warning \
+    -f avfoundation -capture_cursor "$CURSOR" -framerate "$FPS" "${in[@]}" \
+    "${amap[@]}" -filter:v "$vf" \
+    -c:v libx264 -preset "$PRESET" -tune zerolatency -g "$FPS" -keyint_min "$FPS" -sc_threshold 0 \
+    -b:v "$VBITRATE" -maxrate "$VBITRATE" -bufsize "$VBITRATE" \
+    -c:a aac -b:a 128k -ar 44100 -ac 2 \
+    -f flv "$RTMP" > "$LOG" 2>&1 &
+  echo $! > "$PIDFILE"
+
+  sleep 3
+  if running; then
+    echo "${C_GRN}✓ Эфир пошёл (pid $(cat "$PIDFILE")).${C_0} Браузер держать не надо."
+    echo "  Ссылка зрителю: ${C_YEL}$VIEW${C_0}"
+    echo "${C_DIM}  Остановить: ./webcast-bg stop${C_0}"
+  else
+    echo "${C_RED}✗ ffmpeg сразу упал. Лог:${C_0}"; tail -8 "$LOG"; rm -f "$PIDFILE"; exit 1
+  fi
+}
+
+stop() {
+  if running; then
+    pid="$(cat "$PIDFILE")"
+    kill -INT "$pid" 2>/dev/null || true; sleep 1
+    kill -0 "$pid" 2>/dev/null && kill -TERM "$pid" 2>/dev/null || true; sleep 1
+    kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null || true
+    echo "${C_GRN}✓ Эфир остановлен.${C_0}"
+  else
+    echo "Не запущено."
+  fi
+  rm -f "$PIDFILE"
+}
+
+status() {
+  if running; then
+    echo "${C_GRN}● в эфире${C_0} (pid $(cat "$PIDFILE"))  →  $VIEW"
+  else
+    echo "○ не запущено"
+  fi
+}
+
+case "${1:-}" in
+  start)  start ;;
+  stop)   stop ;;
+  status) status ;;
+  *) echo "Использование: ./webcast-bg {start|stop|status}" ;;
+esac

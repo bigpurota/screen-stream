@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Обёртка: запускает webcast.py (WebRTC-стрим экрана) через venv с aiohttp.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY="$DIR/.venv/bin/python"
+[[ -x "$PY" ]] || { echo "Нет venv. Создай: python3 -m venv .venv && .venv/bin/pip install aiohttp" >&2; exit 1; }
+exec "$PY" -u "$DIR/webcast.py" "$@"
